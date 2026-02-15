@@ -1,0 +1,43 @@
+{
+  "name": "tradescape-cli",
+  "version": "0.1.0",
+  "description": "CLI for Tradescape trading platform",
+  "type": "module",
+  "bin": {
+    "ts": "./dist/index.js",
+    "tradescape": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "keywords": [
+    "tradescape",
+    "trading",
+    "cli",
+    "cryptocurrency",
+    "alerts"
+  ],
+  "author": "James Farrell",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/positonic/tradescape-cli"
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm",
+    "dev": "tsup src/index.ts --format esm --watch",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/index.js",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "tradescape-sdk": "^0.1.0",
+    "commander": "^12.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsup": "^8.3.0",
+    "typescript": "^5.7.0"
+  }
+}
