@@ -1,109 +1,181 @@
 import { Command } from "commander";
 import { getClient } from "../client.js";
-import type { Trade, Position } from "tradescape-sdk";
+import { printJson, info, run, table, parseNumber } from "../output.js";
 
-export const tradesCommand = new Command("trades")
-  .description("Manage trades and positions");
+export const tradesCommand = new Command("trades").description(
+  "Trades, orders and positions",
+);
 
 tradesCommand
   .command("list")
-  .description("List recent trades")
-  .option("-e, --exchange <exchange>", "Filter by exchange")
-  .option("-p, --pair <symbol>", "Filter by pair symbol")
-  .option("-l, --limit <number>", "Limit results", "20")
+  .description("List your trades")
+  .option("-p, --pair <symbol>", "Filter by pair")
+  .option("-l, --limit <number>", "Limit results", "50")
+  .option("-o, --offset <number>", "Offset for pagination", "0")
   .option("--json", "Output as JSON")
-  .action(async (options) => {
-    try {
-      const client = getClient();
-      const trades = await client.trades.list({
-        exchange: options.exchange,
+  .action(
+    run(async (options: {
+      pair?: string;
+      limit: string;
+      offset: string;
+      json?: boolean;
+    }) => {
+      const result = await getClient().trades.list({
         pair: options.pair,
-        limit: parseInt(options.limit),
+        limit: parseNumber(options.limit, "--limit"),
+        offset: parseNumber(options.offset, "--offset"),
       });
 
-      if (options.json) {
-        console.log(JSON.stringify(trades, null, 2));
-      } else {
-        if (!trades || trades.length === 0) {
-          console.log("No trades found.");
-          return;
-        }
-
-        console.log(`\nFound ${trades.length} trade(s):\n`);
-        for (const trade of trades) {
-          printTrade(trade);
-        }
-      }
-    } catch (error) {
-      console.error("Error fetching trades:", error instanceof Error ? error.message : error);
-      process.exit(1);
-    }
-  });
+      if (options.json) return printJson(result);
+      printRows(result, ["id", "pair", "type", "price", "vol", "time"]);
+    }),
+  );
 
 tradesCommand
-  .command("sync")
-  .description("Sync trades from exchange")
-  .requiredOption("-e, --exchange <exchange>", "Exchange to sync from (binance, kraken, bybit, hyperliquid)")
-  .option("--since <date>", "Sync trades since date (ISO format)")
-  .action(async (options) => {
-    try {
-      const client = getClient();
-      console.log(`Syncing trades from ${options.exchange}...`);
-
-      const result = await client.trades.sync({
-        exchange: options.exchange,
-        since: options.since ? new Date(options.since) : undefined,
+  .command("orders")
+  .description("List your orders")
+  .option("-p, --pair <symbol>", "Filter by pair")
+  .option("-l, --limit <number>", "Limit results", "50")
+  .option("-o, --offset <number>", "Offset for pagination", "0")
+  .option("--json", "Output as JSON")
+  .action(
+    run(async (options: {
+      pair?: string;
+      limit: string;
+      offset: string;
+      json?: boolean;
+    }) => {
+      const result = await getClient().trades.orders({
+        pair: options.pair,
+        limit: parseNumber(options.limit, "--limit"),
+        offset: parseNumber(options.offset, "--offset"),
       });
 
-      console.log(`✓ Synced ${result.count} trades`);
-    } catch (error) {
-      console.error("Error syncing trades:", error instanceof Error ? error.message : error);
-      process.exit(1);
-    }
-  });
+      if (options.json) return printJson(result);
+      printRows(result, ["id", "pair", "type", "price", "amount", "time"]);
+    }),
+  );
 
 tradesCommand
   .command("positions")
-  .description("List open positions")
-  .option("-e, --exchange <exchange>", "Filter by exchange")
+  .description("List your positions")
+  .option("-p, --pair <symbol>", "Filter by pair")
+  .option("-s, --status <status>", "Filter by status")
+  .option("-l, --limit <number>", "Limit results", "50")
   .option("--json", "Output as JSON")
-  .action(async (options) => {
-    try {
+  .action(
+    run(async (options: {
+      pair?: string;
+      status?: string;
+      limit: string;
+      json?: boolean;
+    }) => {
+      const result = await getClient().trades.positions({
+        pair: options.pair,
+        status: options.status,
+        limit: parseNumber(options.limit, "--limit"),
+      });
+
+      if (options.json) return printJson(result);
+      printRows(result, ["id", "pair", "direction", "status", "amount"]);
+    }),
+  );
+
+tradesCommand
+  .command("position <id>")
+  .description("Show one position with its trades and orders")
+  .option("--json", "Output as JSON")
+  .action(
+    run(async (id: string, options: { json?: boolean }) => {
       const client = getClient();
-      const positions = await client.trades.positions(options.exchange);
+      const positionId = parseNumber(id, "position id")!;
 
-      if (options.json) {
-        console.log(JSON.stringify(positions, null, 2));
-      } else {
-        if (!positions || positions.length === 0) {
-          console.log("No open positions.");
-          return;
-        }
+      const [position, trades, orders] = await Promise.all([
+        client.trades.position(positionId),
+        client.trades.tradesForPosition(positionId),
+        client.trades.ordersForPosition(positionId),
+      ]);
 
-        console.log(`\nOpen positions:\n`);
-        for (const pos of positions) {
-          printPosition(pos);
+      if (options.json) return printJson({ position, trades, orders });
+
+      printJson(position);
+      info("\nTrades:");
+      printRows(trades, ["id", "pair", "type", "price", "vol"]);
+      info("\nOrders:");
+      printRows(orders, ["id", "pair", "type", "price"]);
+    }),
+  );
+
+tradesCommand
+  .command("sync")
+  .description("Pull trades from an exchange into the platform")
+  .option("-e, --exchange <exchange>", "Sync one exchange (default: all stored)")
+  .option("-m, --mode <mode>", "full or incremental")
+  .option("--since <date>", "Only trades at or after this ISO date")
+  .option("--json", "Output as JSON")
+  .action(
+    run(async (options: {
+      exchange?: string;
+      mode?: string;
+      since?: string;
+      json?: boolean;
+    }) => {
+      let since: Date | undefined;
+      if (options.since) {
+        since = new Date(options.since);
+        if (Number.isNaN(since.getTime())) {
+          throw new Error(`--since must be a date, got "${options.since}".`);
         }
       }
-    } catch (error) {
-      console.error("Error fetching positions:", error instanceof Error ? error.message : error);
-      process.exit(1);
-    }
-  });
 
-function printTrade(trade: Trade): void {
-  const side = trade.side === "buy" ? "🟢 BUY" : "🔴 SELL";
-  const cost = trade.cost || trade.price * trade.amount;
-  console.log(`${side} ${trade.symbol} @ $${trade.price}`);
-  console.log(`   Amount: ${trade.amount} | Total: $${cost.toFixed(2)}`);
-  console.log(`   ${new Date(trade.timestamp).toLocaleString()}`);
-  console.log();
+      info(
+        `Syncing ${options.exchange ?? "all stored exchanges"}… this can take a while.`,
+      );
+
+      const result = await getClient().trades.sync({
+        exchange: options.exchange,
+        mode: options.mode as "full" | "incremental" | undefined,
+        since,
+      });
+
+      if (options.json) return printJson(result);
+      printJson(result);
+    }),
+  );
+
+/** Best-effort table over a response whose shape varies by procedure. */
+function printRows(result: unknown, columns: string[]): void {
+  const rows = Array.isArray(result)
+    ? result
+    : ((result as { items?: unknown[] })?.items ??
+      (result as { trades?: unknown[] })?.trades ??
+      (result as { orders?: unknown[] })?.orders ??
+      (result as { positions?: unknown[] })?.positions);
+
+  if (!Array.isArray(rows) || rows.length === 0) {
+    info("No results.");
+    return;
+  }
+
+  const records = rows as Record<string, unknown>[];
+  const present = columns.filter((c) => records.some((r) => r[c] != null));
+  const shown = present.length > 0 ? present : Object.keys(records[0]!).slice(0, 6);
+
+  table(
+    records.map((row) => {
+      const out: Record<string, string> = {};
+      for (const col of shown) out[col] = formatCell(row[col]);
+      return out;
+    }),
+    shown,
+  );
 }
 
-function printPosition(pos: Position): void {
-  const pnlIcon = (pos.unrealizedPnl ?? 0) >= 0 ? "🟢" : "🔴";
-  console.log(`${pos.symbol} - ${pos.side?.toUpperCase() || "?"}`);
-  console.log(`   Size: ${pos.contracts} | Entry: $${pos.entryPrice}`);
-  console.log(`   ${pnlIcon} PnL: $${pos.unrealizedPnl?.toFixed(2) || "N/A"}`);
-  console.log();
+function formatCell(value: unknown): string {
+  if (value == null) return "-";
+  if (typeof value === "object") {
+    const symbol = (value as { symbol?: string }).symbol;
+    return symbol ?? JSON.stringify(value);
+  }
+  return String(value);
 }
